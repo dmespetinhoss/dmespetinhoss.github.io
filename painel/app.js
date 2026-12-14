@@ -742,7 +742,7 @@ function normAcomp_(s){ return foldAscii(String(s||'')).toLowerCase().trim(); }
 function adicEsgotado_(nome){ var n=normAcomp_(nome); return (S.produtos||[]).some(function(p){ return p.cat!==CAT_ACOMP_DIA && p.disp==='esgotado' && normAcomp_(p.nome)===n; }); }
 function pdHTML(p){
   var vars=pdVars(p), varSel = vars ? vars[pdSel.varIdx] : null;
-  var h='<img class="pd-img" src="'+esc(prodImg(p))+'" alt="">'+
+  var h='<img class="pd-img'+(p.foto?' foto':'')+'" src="'+esc(prodImg(p))+'" alt="">'+   // v66: com foto, mostra a foto inteira (antes cortava em 210px de altura)
     '<div class="pd-name">'+esc(p.nome)+'</div>'+(p.desc?'<div class="pd-desc">'+esc(p.desc)+'</div>':'')+
     '<div class="pd-price">'+money(pdBase(p))+'</div>';
   if(vars){
@@ -2445,9 +2445,9 @@ function pickImage(cb){
   inp.onchange=function(){ var f=inp.files[0]; if(!f) return;
     var r=new FileReader();
     r.onload=function(ev){ var img=new Image();
-      img.onload=function(){ var max=900,w=img.width,h=img.height;
+      img.onload=function(){ var max=640,w=img.width,h=img.height;
         if(w>h&&w>max){ h=h*max/w; w=max; } else if(h>max){ w=w*max/h; h=max; }
-        var cv=$('imgcanvas'); cv.width=w; cv.height=h; cv.getContext('2d').drawImage(img,0,0,w,h); cb(cv.toDataURL('image/jpeg',0.75));
+        var cv=$('imgcanvas'); cv.width=w; cv.height=h; cv.getContext('2d').drawImage(img,0,0,w,h); cb(cv.toDataURL('image/jpeg',0.62));   // v66: 640px e qualidade 0.62 (era 900px/0.75: cardápio chegou a 5,7 MB)
       };
       img.src=ev.target.result;
     };
