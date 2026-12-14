@@ -304,11 +304,14 @@ function pushCardapio(){
   if(!CLOUD) return Promise.resolve(true);
   // v61: nunca grava o cardápio de reserva por cima do real (16/11: o painel gravou o de reserva antes de o cardápio carregar)
   if(!_cardDoServidor){ setTimeout(function(){ toast('NÃO SALVOU: aguarde o cardápio carregar do servidor e faça de novo','err'); },300); pullCardapio(); return Promise.resolve(false); }   // depois do aviso de quem chamou, pra ser o último na tela
+  if(S.loja && S.loja.pausado && !pausaVale(S.loja)){ S.loja.pausado=false; delete S.loja.pausaAte; }   // pausa que já venceu não volta
   var body={produtos:S.produtos,categorias:S.categorias,loja:S.loja,promos:S.promos,bairros:S.bairros};
   _pushing++; _lastPushTs=Date.now();   // protege contra um pull concorrente reverter a mudança local
   function envia(){ return apiCall('PUT','/cardapio',body,true).then(function(res){ var r=res.json;
     if(res.status===409){ _cardRev=null; _cardDoServidor=false; return 'velho'; }   // servidor recusou: este aparelho está com o cardápio velho
-    if(res.status>=200&&res.status<300&&r&&r.ok){ if(r.cardRev!=null)_cardRev=r.cardRev; return true; } return false; }); }
+    if(res.status>=200&&res.status<300&&r&&r.ok){ if(r.cardRev!=null)_cardRev=r.cardRev;
+      if(r.loja&&S.loja){ S.loja.pausado=!!r.loja.pausado; if(r.loja.pausaAte) S.loja.pausaAte=r.loja.pausaAte; else delete S.loja.pausaAte; }
+      return true; } return false; }); }
   return envia().then(function(ok){ return ok==='velho'?ok:(ok?true:envia()); }).catch(function(){ return false; })
     .then(function(v){ _pushing=Math.max(0,_pushing-1);
       if(v==='velho'){ toast('NÃO SALVOU: o cardápio deste aparelho estava desatualizado. Recarregando: confira e faça a mudança de novo.','err'); pullCardapio(); return false; }
@@ -321,8 +324,9 @@ function pullCardapio(){
   var t0=Date.now();                         // marca o início: se um push começar no meio, este pull está velho
   return apiGet('/cardapio/rev').then(function(r){
     if(_pushing>0 || _lastPushTs>t0) return; // alguém salvou enquanto eu checava -> não reverter
+    var mudouLoja=aplicarStatusLoja_(r);    // aberto/fechado/pausa chegam aqui, sem depender do cardápio inteiro
     var cr=r&&r.cardRev;
-    if(cr==null || cr===_cardRev) return;   // cardápio não mudou -> não baixa
+    if(cr==null || cr===_cardRev){ if(mudouLoja) render(); return; }   // cardápio não mudou -> não baixa
     return apiGet('/cardapio').then(function(c){
       if(_pushing>0 || _lastPushTs>t0) return;   // idem: nunca sobrescrever uma mudança local recém-salva
       if(!c||!Array.isArray(c.produtos)||!c.produtos.length) return;
@@ -470,10 +474,33 @@ var DIAS_FECHADOS = [];               // dias fechados PONTUAIS (ISO, fuso Belé
 function hojeISO_(){ try{ return new Intl.DateTimeFormat('en-CA',{timeZone:'America/Belem',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()); }catch(e){ var d=new Date(); return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2); } }
 function diaSemanaLoja(){ try{ var s=new Intl.DateTimeFormat('en-US',{timeZone:'America/Belem',weekday:'short'}).format(new Date()); return {Sun:0,Mon:1,Tue:2,Wed:3,Thu:4,Fri:5,Sat:6}[s]; }catch(e){ return new Date().getDay(); } }
 function fechadoHoje_(){ var d=hojeISO_(); var extra=(S.loja&&S.loja.fechadoDias)||[]; return DIAS_FECHADOS.indexOf(d)>=0 || extra.indexOf(d)>=0; }
+/* 14/12/2026: a pausa manual vale só até o fim do turno (pausaAte, calculado pelo servidor) */
+function pausaVale(l){ return !!(l && l.pausado && !(Number(l.pausaAte)>0 && Date.now()>=Number(l.pausaAte))); }
+function horaPausa(l){ var t=Number(l&&l.pausaAte); if(!(t>0)) return 'o fim do turno'; try{ return new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Belem',hour:'2-digit',minute:'2-digit'}).format(new Date(t)).replace(':00','h').replace(':','h'); }catch(e){ return 'o fim do turno'; } }
+/* o que o SERVIDOR diz agora (vem no poll leve de 4s, sem fotos): manda no "aberto/fechado" do app,
+   mesmo que o celular não consiga baixar o cardápio inteiro ou esteja com o relógio errado */
+var _srvLoja=null;
+function aplicarStatusLoja_(r){
+  if(!r || typeof r.aberta!=='boolean') return false;
+  var antes=lojaAberta(), pAntes=pausaVale(S.loja);
+  _srvLoja={aberta:r.aberta, t:Date.now()};
+  if(S.loja && typeof r.pausado==='boolean'){ S.loja.pausado=r.pausado; if(r.pausado&&r.pausaAte) S.loja.pausaAte=r.pausaAte; else delete S.loja.pausaAte; }
+  return antes!==lojaAberta() || pAntes!==pausaVale(S.loja);
+}
+/* loja fechada no aparelho? confere com o servidor antes de barrar o cliente (se o servidor diz aberta, segue) */
+function seFechado_(acao,d,t){
+  if(lojaAberta()) return false;
+  apiGet('/cardapio/rev').then(function(r){
+    aplicarStatusLoja_(r);
+    if(r && r.aberta===true && H[acao]) H[acao](d,t); else { render(); toast('Infelizmente estamos fechado no momento','err'); }
+  },function(){ toast('Infelizmente estamos fechado no momento','err'); });
+  return true;
+}
 function lojaAberta(){
   if(PERMITIR_PEDIDO_SEMPRE && (typeof APP_MODE==='undefined' || APP_MODE!=='admin')) return true; // teste: cliente sempre pode pedir
+  if(_srvLoja && Date.now()-_srvLoja.t<60000) return _srvLoja.aberta;   // resposta do servidor de até 1 min atrás
   var l=S.loja||{};
-  if(l.pausado) return false;
+  if(pausaVale(l)) return false;
   if(DIAS_SEMANA_FECHADOS.indexOf(diaSemanaLoja())>=0) return false;   // dia da semana fechado (segunda) -> não finaliza pedido
   if(fechadoHoje_()) return false;   // dia fechado pontual (feriado/folga) -> igual fora do horário
   var m=agoraMinLoja(), js=janelasLoja();
@@ -1063,7 +1090,7 @@ function viewAdmin(){
   else if(UI.adm.tab==='cardapio') content=admCardapio();
   else if(UI.adm.tab==='mais') content=admMais();
   else content=admVisao();
-  return '<div class="stage wide">'+admTop()+admSidebar()+'<div class="adm-scroll">'+content+'</div>'+admAlerta()+admTabs()+'</div>';
+  return '<div class="stage wide">'+admTop()+admSidebar()+'<div class="adm-scroll">'+avisoPausa_()+content+'</div>'+admAlerta()+admTabs()+'</div>';
 }
 function admSemPermissao(){ return '<div class="empty">'+ic('lock','big')+'Este módulo é exclusivo do dono.</div>'; }
 function admLogin(){
@@ -1072,6 +1099,11 @@ function admLogin(){
     '<div class="l-form"><div class="field"><label>Usuário</label><input id="lg-user" placeholder="Usuário" autocomplete="username"></div>'+
     '<div class="field"><label>Senha</label><input id="lg-pass" type="password" placeholder="Senha" autocomplete="current-password"></div>'+
     '<button class="btn btn-primary btn-block btn-lg" data-action="adm-login">Entrar</button></div></div>';
+}
+function avisoPausa_(){
+  if(!pausaVale(S.loja)) return '';
+  return '<div class="notice pausa">'+ic('clock')+'<div><strong>LOJA PAUSADA até '+horaPausa(S.loja)+'.</strong> Os clientes não conseguem finalizar pedido.'+
+    (isAdmin()?' <button class="btn-reabrir" data-action="adm-toggle-pausa">Reabrir agora</button>':'')+'</div></div>';
 }
 function admTop(){
   var pend=S.pedidos.filter(function(p){return ['em_validacao','aguardando_aceite'].indexOf(p.status)>=0 && p.dia===hoje();}).length;
@@ -1689,8 +1721,8 @@ function admHorarios(){
     '<div class="card"><div class="field"><label>Janelas de funcionamento (todos os dias)</label></div><div id="janelas">'+linhas+'</div>'+
     '<button class="btn btn-ghost btn-block" data-action="adm-jan-add">'+ic('plus')+' Adicionar horário</button>'+
     '<div class="sp"></div><button class="btn btn-primary btn-block" data-action="adm-save-horarios">Salvar horários</button></div>'+
-    '<div class="bigopt'+(l.pausado?' sel':'')+'" data-action="adm-toggle-pausa"><div class="bo-ic">'+ic(l.pausado?'x':'checkc')+'</div><div><div class="bo-t">'+(l.pausado?'PAUSADA manualmente (fechada)':'Seguindo o horário automático')+'</div><div class="bo-s">'+(l.pausado?'Toque para voltar a abrir no horário':'Toque para fechar agora, mesmo dentro do horário')+'</div></div></div>'+
-    '<div class="notice info">'+ic('info')+'<div>Fora do horário, o cliente monta o pedido normalmente, mas ao avançar vê "Infelizmente estamos fechado no momento". A pausa serve pra fechar antes por algum imprevisto.</div></div>';
+    '<div class="bigopt'+(pausaVale(l)?' sel':'')+'" data-action="adm-toggle-pausa"><div class="bo-ic">'+ic(pausaVale(l)?'x':'checkc')+'</div><div><div class="bo-t">'+(pausaVale(l)?'PAUSADA até '+horaPausa(l)+' (volta sozinha)':'Seguindo o horário automático')+'</div><div class="bo-s">'+(pausaVale(l)?'Toque para reabrir agora':'Toque para fechar agora. A pausa acaba sozinha no fim do turno')+'</div></div></div>'+
+    '<div class="notice info">'+ic('info')+'<div>Fora do horário, o cliente monta o pedido normalmente, mas ao avançar vê "Infelizmente estamos fechado no momento". A pausa serve pra fechar antes por algum imprevisto e acaba sozinha no fim do turno (ex.: pausou às 21h, no dia seguinte às 11h abre normal).</div></div>';
 }
 function admPagamentos(){
   var l=S.loja;
@@ -1874,7 +1906,7 @@ on('chk-endok',function(){
   if(!(c.rua||'').trim()){ toast('Informe a rua ou avenida','err'); return; }
   if(!(c.numero||'').trim()){ toast('Informe o número','err'); return; }
   if(!(c.ref||'').trim()){ toast('Informe um ponto de referência','err'); return; }
-  if(!lojaAberta()){ toast('Infelizmente estamos fechado no momento','err'); return; }
+  if(seFechado_('chk-endok')) return;
   UI.cli.screen='dados'; render();
 });
 on('chk-dadosok',function(){
@@ -1883,7 +1915,7 @@ on('chk-dadosok',function(){
   if(!nome){ toast('Informe seu nome','err'); return; }
   if(!telValido(whats)){ toast('Cadastre um WhatsApp válido com DDD — o restaurante precisa dele pra avisar sobre o pedido','err'); return; }
   c.nome=nome; c.whats=whats;   // fixa os valores (inclusive quando vieram do perfil já cadastrado)
-  if(!lojaAberta()){ toast('Infelizmente estamos fechado no momento','err'); return; }
+  if(seFechado_('chk-dadosok')) return;
   UI.cli.screen='pagamento'; render();
 });
 on('chk-pay',function(d){ UI.chk.pay=d.p; render(); });
@@ -1892,7 +1924,7 @@ on('chk-upload',function(){ pickImage(function(u){ UI.chk.comprov=u; render(); t
 on('chk-finalizar',function(){
   var c=UI.chk;
   var pixAuto = PIX_AUTO && c.pay==='pix';
-  if(!lojaAberta()){ toast('Infelizmente estamos fechado no momento','err'); return; }
+  if(seFechado_('chk-finalizar')) return;
   if(!c.pay){ toast('Escolha a forma de pagamento','err'); return; }
   if(c.pay==='pix' && !pixAuto && !c.comprov){ toast('Anexe o comprovante do Pix','err'); return; }
   var av=revalidarCarrinho();
@@ -1999,7 +2031,7 @@ on('chk-pix-whats-enviei',function(){
   var c=UI.chk;
   if(c.pay!=='pix'){ toast('Escolha o Pix','err'); return; }
   if(!c.waAberto){ toast('Primeiro toque em "Enviar comprovante no WhatsApp" e mande o print.','err'); return; }
-  if(!lojaAberta()){ toast('Infelizmente estamos fechado no momento','err'); return; }
+  if(seFechado_('chk-pix-whats-enviei')) return;
   var av=revalidarCarrinho();
   if(av.length){ toast(av[0]+'. Confira a sacola.','err'); UI.cli.screen='carrinho'; render(); return; }
   if(c.modo==='delivery' && c.bairro!=='__outro'){ var b=bairro(c.bairro); if(b&&b.min>0&&cartSubtotal()<b.min){ toast('Pedido mínimo de '+money(b.min)+' para '+c.bairro,'err'); return; } }
@@ -2374,7 +2406,7 @@ on('cat-oculta',function(d){ var c=cat(d.id); c.oculta=!c.oculta; saveCfg(); ren
 /* entregas/horários/pagamentos */
 on('adm-save-entregas',function(){ if(!needAdmin())return; S.loja.taxaEntrega=parseFloat(String($('ent-taxa').value).replace(',','.'))||0; S.loja.prazoEntrega=$('ent-prazo').value; saveCfg(); toast('Entregas salvas','ok'); });
 on('adm-toggle-retirada',function(){ S.loja.retirada=!S.loja.retirada; render(); });
-on('adm-toggle-pausa',function(){ if(!needAdmin())return; S.loja.pausado=!S.loja.pausado; saveCfg(); toast(S.loja.pausado?'Loja pausada (fechada agora)':'Loja voltou ao horário automático', S.loja.pausado?'info':'ok'); render(); });
+on('adm-toggle-pausa',function(){ if(!needAdmin())return; S.loja.pausado=!pausaVale(S.loja); delete S.loja.pausaAte; _srvLoja=null; saveCfg().then(function(){ render(); }); toast(S.loja.pausado?'Loja pausada até o fim deste turno (volta sozinha)':'Loja reaberta: seguindo o horário automático', S.loja.pausado?'info':'ok'); render(); });
 function _janelasAtuais(){ var js=(S.loja.janelas&&S.loja.janelas.length)?S.loja.janelas:DEFAULT_JANELAS; return js.map(function(w){return [w[0],w[1]];}); }
 on('adm-jan-add',function(){ if(!needAdmin())return; var js=_janelasAtuais(); js.push(['18:00','23:00']); S.loja.janelas=js; render(); });
 on('adm-jan-rm',function(d){ if(!needAdmin())return; var js=_janelasAtuais(); js.splice(+d.i,1); S.loja.janelas=js; render(); });
