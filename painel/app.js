@@ -1939,7 +1939,7 @@ function montarPedidoPayload_(){
   var endComp = c.modo==='delivery' ? ((c.rua||'')+', '+(c.numero||'')) : '';
   return { tel:c.whats, nome:c.nome, tipo:c.modo,
     bairro:c.modo==='delivery'?c.bairro:'', end:endComp, comp:c.comp||'', ref:c.ref||'', entregaSobConsulta:false,
-    itens:JSON.parse(JSON.stringify(UI.cart)), subtotal:sub, taxa:taxa, desconto:desc, cupom:(UI.cupom?UI.cupom.code:''), total:sub-desc+taxa, obs:c.obs||'',
+    itens:JSON.parse(JSON.stringify(UI.cart)).map(function(i){ delete i.foto; return i; }), subtotal:sub, taxa:taxa, desconto:desc, cupom:(UI.cupom?UI.cupom.code:''), total:sub-desc+taxa, obs:c.obs||'',
     pay:{ metodo:'pix', label:'Pix (pago no app)', troco:'' },
     criadoEm:nowHM(), dia:hoje(), ts:Date.now(), reimpressoes:0 };
 }
@@ -2046,7 +2046,7 @@ function criarPedido(){
   var endComp = c.modo==='delivery' ? ((c.rua||'')+', '+(c.numero||'')) : '';
   var ped={ tel:c.whats, nome:c.nome, tipo:c.modo,
     bairro:c.modo==='delivery'?c.bairro:'', end:endComp, comp:c.comp||'', ref:c.ref||'', entregaSobConsulta:false,
-    itens:JSON.parse(JSON.stringify(UI.cart)), subtotal:sub, taxa:taxa, desconto:desc, cupom:(UI.cupom?UI.cupom.code:''), total:sub-desc+taxa, obs:c.obs||'',
+    itens:JSON.parse(JSON.stringify(UI.cart)).map(function(i){ delete i.foto; return i; }), subtotal:sub, taxa:taxa, desconto:desc, cupom:(UI.cupom?UI.cupom.code:''), total:sub-desc+taxa, obs:c.obs||'',
     pay:{ metodo:c.pay, label:payMap[c.pay], status:c.pay==='pix'?'enviado':'pendente', comprovante:c.comprov||null, viaWhats:!!c.viaWhats, troco:c.troco||'' },
     status:status, criadoEm:nowHM(), dia:hoje(), ts:Date.now(),
     historico:[{t:nowHM(),who:'Cliente',act:'Pedido criado'}], reimpressoes:0, cid:uid('c') };
