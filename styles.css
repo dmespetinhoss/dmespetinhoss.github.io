@@ -148,7 +148,7 @@ input,select,textarea{font-family:inherit}
 
 /* ---------- Detalhe produto ---------- */
 .pd-img{width:100%;height:210px;object-fit:cover;border-radius:var(--r);background:var(--surface3)}
-.pd-img.foto{height:auto;max-height:min(50vh,440px);object-fit:contain}   /* v66: foto do produto inteira, sem cortar */
+.pd-img.foto{height:auto;aspect-ratio:4/3;max-height:min(46vh,360px)}   /* v67: foto preenche o quadro (sem faixas) numa moldura 4:3, mais alta que os 210px antigos: corta menos */
 .pd-name{font-family:'Sora';font-weight:800;font-size:21px;margin:14px 0 4px}
 .pd-desc{color:var(--text2);font-size:14px;line-height:1.5}
 .pd-price{font-family:'Sora';font-weight:800;font-size:20px;color:var(--gold2);margin:10px 0}
