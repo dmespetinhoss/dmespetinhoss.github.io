@@ -232,10 +232,10 @@ function seedOrder(o){
   var itens=o.itens.map(function(it){ var p=prod(it[0]); var varNome=it[3]||'', adics=it[4]||[];
     var base=p.preco, inclui=[];
     if(varNome && p.variacoes){ var v=p.variacoes.filter(function(x){return x.nome===varNome;})[0]; if(v){ base=v.preco; inclui=v.inclui||[]; } }
-    var unit=base+adics.reduce(function(a,x){return a+x.preco*(x.qty||1);},0);
-    return {prodId:p.id,nome:p.nome,cat:p.cat,hue:p.hue,foto:p.foto,base:base,varNome:varNome,inclui:inclui,adics:adics,qty:it[1],obs:it[2]||'',preco:unit};
+    var unit=base;
+    return {prodId:p.id,nome:p.nome,cat:p.cat,hue:p.hue,foto:p.foto,base:base,varNome:varNome,inclui:inclui,adics:adics,qty:it[1],obs:it[2]||'',preco:unit,adicLinha:true};
   });
-  var subtotal=itens.reduce(function(a,i){return a+i.preco*i.qty;},0);
+  var subtotal=itens.reduce(function(a,i){return a+linhaTotal_(i);},0);
   var taxa=o.tipo==='delivery'?3:0;
   var d=new Date(Date.now()-(o.min||10)*60000);
   var payMap={pix:'Pix com comprovante',dinheiro:'Dinheiro no local',cartao:'Cartão no local'};
@@ -735,7 +735,7 @@ function abrirProduto(id, editIdx){
 }
 function pdBase(p){ var vars=pdVars(p); return vars ? varPreco(vars[pdSel.varIdx]) : p.preco; }
 function pdAdicTotal(p){ var t=0; (p.grupos||[]).forEach(function(gr,gi){ var sel=pdSel.g[gi]||{}; gr.itens.forEach(function(it,ii){ if(adicEsgotado_(it.nome)) return; t+=(sel[ii]||0)*it.preco; }); }); return t; }
-function pdTotal(p){ return (pdBase(p)+pdAdicTotal(p))*pdSel.qty; }
+function pdTotal(p){ return Math.round((pdBase(p)*pdSel.qty+pdAdicTotal(p))*100)/100; }   // v68: adicional uma vez por linha
 function grpSum(gi){ var sel=pdSel.g[gi]||{}, s=0; Object.keys(sel).forEach(function(k){ s+=sel[k]; }); return s; }
 // adicional indisponível = existe um produto (acompanhamento) com o mesmo nome marcado como ESGOTADO no cardápio
 function normAcomp_(s){ return foldAscii(String(s||'')).toLowerCase().trim(); }
@@ -787,7 +787,13 @@ function pdHTML(p){
 
 /* carrinho */
 function cartCount(){ return UI.cart.reduce(function(a,i){return a+i.qty;},0); }
-function cartSubtotal(){ return UI.cart.reduce(function(a,i){return a+i.preco*i.qty;},0); }
+/* v68 (17/12/2026, pedido do Eduardo): o ADICIONAL (porção de arroz, feijão, macaxeira...) conta UMA vez por linha,
+   não uma vez por espetinho. Ex.: 5 Picanha Simples + 1 Arroz = 5×27,99 + 6,00 = R$ 145,95 (antes saía 5×33,99 = 169,95).
+   Item novo: preco = preço do espetinho (base) e adicLinha=true. Total da linha = preco×qtd + adicionais.
+   Pedidos antigos (sem adicLinha) mantêm a conta com que foram registrados (o preco já incluía o adicional). */
+function adicSoma_(i){ return (i.adics||[]).reduce(function(a,x){return a+x.preco*(x.qty||1);},0); }
+function linhaTotal_(i){ return i.adicLinha ? Math.round((i.preco*i.qty+adicSoma_(i))*100)/100 : i.preco*i.qty; }
+function cartSubtotal(){ return UI.cart.reduce(function(a,i){return a+linhaTotal_(i);},0); }
 function itemLines(it){
   var lines=[];
   if(it.varNome) lines.push(it.varNome);
@@ -811,7 +817,7 @@ function cliCarrinho(){
       '<div class="ci-main"><div class="ci-name" data-action="cart-edit" data-i="'+idx+'">'+esc(it.nome)+'</div>'+
       (lines.length?'<div class="ci-adds">'+lines.join('<br>')+'</div>':'')+
       '<div class="stepper"><button data-action="cart-dec" data-i="'+idx+'" aria-label="Menos">'+ic('minus')+'</button><span>'+it.qty+'</span><button data-action="cart-inc" data-i="'+idx+'" aria-label="Mais">'+ic('plus')+'</button></div></div>'+
-      '<div class="ci-side"><div class="ci-price">'+money(it.preco*it.qty)+'</div><button class="ci-remove" data-action="cart-rm" data-i="'+idx+'">remover</button></div>'+
+      '<div class="ci-side"><div class="ci-price">'+money(linhaTotal_(it))+'</div><button class="ci-remove" data-action="cart-rm" data-i="'+idx+'">remover</button></div>'+
       '</div>';
   }).join('')+'</div>';
   h+='<div class="totbox"><div class="totrow"><span>Subtotal</span><span>'+money(sub)+'</span></div>'+
@@ -980,7 +986,7 @@ function bairroLabel(o){ return o.bairro||''; }
 function resumoPedidoBox(o){
   var h='<div class="dp-block"><h4>Itens</h4>'+o.itens.map(function(i){
     var det=itemDet(i);
-    return '<div class="dp-item"><span>'+i.qty+'x '+esc(i.nome)+(det?'<div class="dp-obs">'+esc(det)+'</div>':'')+'</span><strong>'+money(i.preco*i.qty)+'</strong></div>';
+    return '<div class="dp-item"><span>'+i.qty+'x '+esc(i.nome)+(det?'<div class="dp-obs">'+esc(det)+'</div>':'')+'</span><strong>'+money(linhaTotal_(i))+'</strong></div>';
   }).join('')+'</div>';
   h+='<div class="dp-block"><div class="dp-line"><span>'+(o.tipo==='delivery'?'Entrega':'Retirada')+'</span><strong>'+(o.tipo==='delivery'?esc(o.end)+' · '+esc(bairroLabel(o)):'No local')+'</strong></div>'+
      (o.tipo==='delivery'&&o.ref?'<div class="dp-line"><span>Referência</span><strong>'+esc(o.ref)+'</strong></div>':'')+
@@ -1250,7 +1256,7 @@ function admDetalhe(o){
      '</div>'+admMensagens(o);
   h+='<div class="dp-block"><h4>Itens</h4>'+o.itens.map(function(i){
     var det=itemDet(i);
-    return '<div class="dp-item"><span>'+i.qty+'x '+esc(i.nome)+(det?'<div class="dp-obs">'+esc(det)+'</div>':'')+'</span><strong>'+money(i.preco*i.qty)+'</strong></div>';
+    return '<div class="dp-item"><span>'+i.qty+'x '+esc(i.nome)+(det?'<div class="dp-obs">'+esc(det)+'</div>':'')+'</span><strong>'+money(linhaTotal_(i))+'</strong></div>';
   }).join('')+(o.obs?'<div class="notice info">'+ic('edit')+'<div>'+esc(o.obs)+'</div></div>':'')+'</div></div>';
   h+='<div class="det-col"><div class="dp-block"><h4>Pagamento</h4>'+
      '<div class="dp-line"><span>Forma</span><strong>'+esc(o.pay.label)+'</strong></div>'+
@@ -1316,7 +1322,7 @@ function cupomHTML(o,reimp){
   var itens=o.itens.map(function(i){
     var base=[]; if(i.varNome) base.push(i.varNome); (i.adics||[]).forEach(function(a){ base.push((a.qty>1?a.qty+'x ':'+ ')+a.nome); });
     var obs=[]; if(i.arroz) obs.push(i.arroz); if(i.feijao) obs.push(i.feijao); if(i.sabor) obs.push(i.sabor); if(i.obs) obs.push(i.obs);
-    return '<div class="tk-l"><span>'+i.qty+'x '+esc(i.nome)+'</span><span>'+money(i.preco*i.qty)+'</span></div>'+
+    return '<div class="tk-l"><span>'+i.qty+'x '+esc(i.nome)+'</span><span>'+money(linhaTotal_(i))+'</span></div>'+
       (base.length?'<div class="tk-obs">'+esc(base.join(' · '))+'</div>':'')+
       (obs.length?'<div class="tk-obs"><strong>OBS:</strong> '+esc(obs.join(' · '))+'</div>':'');
   }).join('');
@@ -1424,7 +1430,7 @@ function escposCupom(o,reimp){
   (o.itens||[]).forEach(function(i){
     var base=[]; if(i.varNome) base.push(i.varNome); (i.adics||[]).forEach(function(a){ base.push((a.qty>1?a.qty+'x ':'+ ')+a.nome); });
     var obs=[]; if(i.arroz) obs.push(i.arroz); if(i.feijao) obs.push(i.feijao); if(i.sabor) obs.push(i.sabor); if(i.obs) obs.push(i.obs);
-    bold(true); txt(ln2(i.qty+'x '+i.nome, money(i.preco*i.qty))); nl(); bold(false);
+    bold(true); txt(ln2(i.qty+'x '+i.nome, money(linhaTotal_(i)))); nl(); bold(false);
     if(base.length){ txt('  '+base.join(' / ')); nl(); }
     if(obs.length){ txt('  OBS: '+obs.join(' / ')); nl(); }
   });
@@ -1461,7 +1467,7 @@ function cupomRows(o,reimp){
   (o.itens||[]).forEach(function(i){
     var base=[]; if(i.varNome) base.push(i.varNome); (i.adics||[]).forEach(function(a){ base.push((a.qty>1?a.qty+'x ':'+ ')+a.nome); });
     var obs=[]; if(i.arroz) obs.push(i.arroz); if(i.feijao) obs.push(i.feijao); if(i.sabor) obs.push(i.sabor); if(i.obs) obs.push(i.obs);
-    row(ln2(i.qty+'x '+foldAscii(i.nome), money(i.preco*i.qty)),S,true);
+    row(ln2(i.qty+'x '+foldAscii(i.nome), money(linhaTotal_(i))),S,true);
     if(base.length) body('  '+base.join(' / '));
     if(obs.length) body('  OBS: '+obs.join(' / '),true);
   });
@@ -1867,11 +1873,11 @@ on('pd-add',function(d){
   if(vars){ if(pdSel.varIdx<0){ toast('Escolha uma opção','err'); return; } var v=vars[pdSel.varIdx]; varNome=v.nome; inclui=inclusosDe_(v).lista.slice(); base=varPreco(v); }
   var adics=[];
   (p.grupos||[]).forEach(function(gr,gi){ var sel=pdSel.g[gi]||{}; gr.itens.forEach(function(it,ii){ var q=sel[ii]||0; if(q>0 && !adicEsgotado_(it.nome)) adics.push({nome:it.nome,preco:it.preco,qty:q}); }); });
-  var unit=base+adics.reduce(function(a,x){return a+x.preco*x.qty;},0);
+  var unit=base;   // v68: preço do espetinho; os adicionais entram uma vez na linha (adicLinha)
   var feijao=(vars&&vars[pdSel.varIdx])?feijaoEscolhido_(inclusosDe_(vars[pdSel.varIdx])):null;
   var arroz=(vars&&vars[pdSel.varIdx])?arrozEscolhido_(inclusosDe_(vars[pdSel.varIdx])):null;
   var sabor=(p.sabores&&p.sabores.length)?(pdSel.sabor||p.sabores[0]):null;
-  var item={prodId:p.id,nome:p.nome,cat:p.cat,hue:p.hue,foto:p.foto,base:base,varNome:varNome,inclui:inclui,adics:adics,arroz:arroz,feijao:feijao,sabor:sabor,qty:pdSel.qty,obs:pdSel.obs,preco:unit};
+  var item={prodId:p.id,nome:p.nome,cat:p.cat,hue:p.hue,foto:p.foto,base:base,varNome:varNome,inclui:inclui,adics:adics,arroz:arroz,feijao:feijao,sabor:sabor,qty:pdSel.qty,obs:pdSel.obs,preco:unit,adicLinha:true};
   if(pdSel.edit!=null){ UI.cart[pdSel.edit]=item; toast('Item atualizado','ok'); }
   else { UI.cart.push(item); toast(pdSel.qty+'x '+p.nome+' na sacola','ok'); }
   saveCliente(); closeModal(); render();
@@ -1885,7 +1891,8 @@ function revalidarCarrinho(){
   for(var i=UI.cart.length-1;i>=0;i--){
     var it=UI.cart[i], p=prod(it.prodId);
     if(!p || p.disp!=='disponivel'){ avisos.push(it.nome+' saiu do cardápio'); UI.cart.splice(i,1); continue; }
-    var novo=(it.base||p.preco)+(it.adics||[]).reduce(function(a,x){return a+x.preco*(x.qty||1);},0);
+    it.adicLinha=true;   // v68: sacola antiga ou "pedir novamente" passa para a conta nova (adicional uma vez por linha)
+    var novo=(it.base!=null?it.base:p.preco);
     if(novo!==it.preco){ it.preco=novo; }
   }
   return avisos;
@@ -2252,7 +2259,7 @@ function pedirCartaoTipo_(o,cb){
 on('adm-cartao-tipo',function(d){ var o=order(d.id); if(o){ o.pay.cartaoTipo=(d.t==='credito')?'credito':'debito'; } closeModal(); var cb=UI._cartaoCb; UI._cartaoCb=null; if(cb) cb(); });
 
 /* ===== EDITAR PEDIDO (dono): tipo entrega/retirada + itens + forma de pagamento -> recalcula (o caixa soma certo) ===== */
-function edicaoCalc_(e){ var sub=(e.itens||[]).reduce(function(a,i){return a+i.preco*i.qty;},0); var taxa=e.tipo==='delivery'?(S.loja.taxaEntrega||0):0; var desc=Math.min(e.desconto||0,sub); return {sub:sub,taxa:taxa,desc:desc,total:Math.max(0,sub-desc+taxa)}; }
+function edicaoCalc_(e){ var sub=(e.itens||[]).reduce(function(a,i){return a+linhaTotal_(i);},0); var taxa=e.tipo==='delivery'?(S.loja.taxaEntrega||0):0; var desc=Math.min(e.desconto||0,sub); return {sub:sub,taxa:taxa,desc:desc,total:Math.max(0,sub-desc+taxa)}; }
 function edicaoHTML(){
   var e=UI.adm._edit; if(!e) return '';
   var cc=edicaoCalc_(e);
@@ -2261,7 +2268,7 @@ function edicaoHTML(){
      '<button class="btn '+(e.tipo==='delivery'?'btn-primary':'btn-ghost')+'" data-action="ed-tipo" data-t="delivery">'+ic('delivery')+' Entrega</button>'+
      '<button class="btn '+(e.tipo!=='delivery'?'btn-primary':'btn-ghost')+'" data-action="ed-tipo" data-t="retirada">Retirada</button></div></div>';
   h+='<div class="grp"><div class="grp-head"><strong>Itens</strong></div>'+((e.itens&&e.itens.length)?e.itens.map(function(i,ix){
-    return '<div class="adrow"><div class="adrow-b"><div class="ad-n">'+esc(i.nome)+(i.varNome?' · '+esc(i.varNome):'')+'</div><div class="ad-p">'+money(i.preco*i.qty)+'</div></div>'+
+    return '<div class="adrow"><div class="adrow-b"><div class="ad-n">'+esc(i.nome)+(i.varNome?' · '+esc(i.varNome):'')+'</div><div class="ad-p">'+money(linhaTotal_(i))+'</div></div>'+
       '<div class="pd-qtyctl"><button class="qtybtn sm" data-action="ed-qty" data-i="'+ix+'" data-d="-1" aria-label="Menos">'+ic('minus')+'</button><span>'+i.qty+'</span><button class="qtybtn sm" data-action="ed-qty" data-i="'+ix+'" data-d="1" aria-label="Mais">'+ic('plus')+'</button><button class="qtybtn sm" data-action="ed-rm" data-i="'+ix+'" aria-label="Remover">'+ic('trash')+'</button></div></div>';
   }).join('') : '<div class="muted small2">Sem itens.</div>')+'</div>';
   var pm=e.pay.metodo, ct=e.pay.cartaoTipo||'';
