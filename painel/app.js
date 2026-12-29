@@ -1358,7 +1358,8 @@ on('do-mpu',function(){ if(UI._cupom) imprimirMPU(UI._cupom.o, UI._cupom.reimp);
 on('do-share-img',function(){ if(UI._cupom) compartilharCupomImagem(UI._cupom.o, UI._cupom.reimp); });
 
 /* ===== Impressora Bluetooth (Android Chrome / Web Bluetooth) — imprime direto na KP-1025 (58mm ESC/POS), sem app ===== */
-var BTP = { device:null, char:null };
+var BTP = { device:null, char:null, conectando:false, tentativa:0, erro:'', auto:false };
+var BTP_KEY='dm_btp_disp';   // v69: lembra QUAL aparelho é a impressora (id + nome), pra reconexão automática não pegar outro
 var BTP_SVC='000018f0-0000-1000-8000-00805f9b34fb', BTP_CHR='00002af1-0000-1000-8000-00805f9b34fb';
 // serviços de impressora térmica BLE conhecidos — algumas KP-1025 NÃO anunciam o serviço padrão (por isso o filtro antigo não achava);
 // listar em optionalServices libera o acesso a eles depois de conectar via acceptAllDevices.
@@ -1381,27 +1382,76 @@ function acharCharImpressora_(server){
       });
     });
 }
+function btpEspera_(ms){ return new Promise(function(r){ setTimeout(r,ms); }); }
+function btpComPrazo_(p,ms){ return new Promise(function(ok,falha){ var t=setTimeout(function(){ falha(new Error('a impressora não respondeu a tempo')); },ms); p.then(function(v){ clearTimeout(t); ok(v); },function(e){ clearTimeout(t); falha(e); }); }); }
+function btpOuvirQueda_(dev){ if(!dev||dev._dmQueda) return; dev._dmQueda=true; try{ dev.addEventListener('gattserverdisconnected',function(){ if(BTP.device===dev){ BTP.char=null; render(); } }); }catch(e){} }
+function btpGuardar_(dev){ try{ localStorage.setItem(BTP_KEY, JSON.stringify({ id:dev.id, nome:dev.name||'' })); }catch(e){} }
+function btpLembrado_(){ try{ return JSON.parse(localStorage.getItem(BTP_KEY)||'null'); }catch(e){ return null; } }
+// v69 (28/12): abre a conexão tentando até N vezes. No Android a 1ª tentativa costuma falhar com
+// "Connection attempt failed" e a seguinte entra; antes o app desistia na 1ª. Cada tentativa tem prazo
+// (o connect() do Android às vezes fica pendurado) e, antes de repetir, solta o que ficou pela metade.
+function btpAbrir_(dev,vezes){
+  // se já tem uma tentativa em andamento pra essa impressora (reconexão automática x impressão), espera a mesma
+  if(BTP._abrindo && BTP._abrindoDev===dev) return BTP._abrindo;
+  var p=btpAbrirAgora_(dev,vezes); BTP._abrindo=p; BTP._abrindoDev=dev;
+  function limpa(){ if(BTP._abrindo===p){ BTP._abrindo=null; BTP._abrindoDev=null; } }
+  p.then(limpa,limpa);
+  return p;
+}
+function btpAbrirAgora_(dev,vezes){
+  var n=0;
+  function tenta(){
+    n++; BTP.tentativa=n; if(BTP.conectando) render();
+    return btpComPrazo_(dev.gatt.connect(),12000)
+      .then(function(srv){ return btpComPrazo_(acharCharImpressora_(srv),10000); })
+      .then(function(ch){ if(!ch){ var e=new Error('essa impressora não tem canal de impressão compatível'); e.semRepetir=true; throw e; } return ch; })
+      .catch(function(e){
+        try{ dev.gatt.disconnect(); }catch(x){}
+        if((e&&e.semRepetir) || n>=vezes) throw e;
+        return btpEspera_(800*n).then(tenta);
+      });
+  }
+  return tenta();
+}
 function btpConnect(){
   if(!btpSupported()){ toast('Este aparelho não imprime por Bluetooth. Use um Android no Chrome.','err'); return; }
+  if(BTP.conectando) return;
   // lista TODAS as impressoras (algumas não anunciam o serviço padrão) — o dono escolhe a KP-1025 na janela do Chrome
   navigator.bluetooth.requestDevice({ acceptAllDevices:true, optionalServices:BTP_OPT })
-    .then(function(dev){ BTP.device=dev; try{ dev.addEventListener('gattserverdisconnected',function(){ BTP.char=null; render(); }); }catch(e){} return dev.gatt.connect(); })
-    .then(function(server){ return acharCharImpressora_(server); })
-    .then(function(ch){ if(!ch) throw new Error('essa impressora não tem canal de impressão compatível'); BTP.char=ch; toast('Impressora conectada','ok'); render(); })
-    .catch(function(e){ var m=(e&&(e.message||e.name))||''; if(/cancel|User cancelled|chooser/i.test(m)) return; toast('Não conectou na impressora: '+m,'err'); });
+    .then(function(dev){
+      try{ if(BTP.device && BTP.device!==dev && BTP.device.gatt) BTP.device.gatt.disconnect(); }catch(e){}
+      BTP.device=dev; BTP.char=null; btpOuvirQueda_(dev);
+      BTP.conectando=true; BTP.erro=''; render();
+      return btpAbrir_(dev,3);
+    })
+    .then(function(ch){ BTP.char=ch; BTP.conectando=false; BTP.erro=''; btpGuardar_(BTP.device); toast('Impressora conectada','ok'); render(); })
+    .catch(function(e){
+      BTP.conectando=false;
+      var m=(e&&(e.message||e.name))||'';
+      if(/cancel|User cancelled|chooser/i.test(m)){ render(); return; }
+      BTP.erro=m||'erro desconhecido'; render();
+      toast('Não conectou na impressora. Veja o passo a passo embaixo do botão.','err');
+    });
 }
-function btpDisconnect(){ try{ if(BTP.device&&BTP.device.gatt&&BTP.device.gatt.connected) BTP.device.gatt.disconnect(); }catch(e){} BTP.char=null; BTP.device=null; toast('Impressora desconectada','info'); render(); }
+function btpDisconnect(){ try{ if(BTP.device&&BTP.device.gatt&&BTP.device.gatt.connected) BTP.device.gatt.disconnect(); }catch(e){} BTP.char=null; BTP.device=null; BTP.erro=''; toast('Impressora desconectada','info'); render(); }
 function btpReconnect(){
   if(btpConectado()) return Promise.resolve(true);
-  if(BTP.device && BTP.device.gatt){ return BTP.device.gatt.connect().then(function(s){return acharCharImpressora_(s);}).then(function(c){ if(!c) return false; BTP.char=c; return true; }).catch(function(){return false;}); }
-  return Promise.resolve(false);
+  if(BTP.conectando || !(BTP.device && BTP.device.gatt)) return Promise.resolve(false);
+  return btpAbrir_(BTP.device,2).then(function(c){ BTP.char=c; BTP.erro=''; render(); return true; }).catch(function(){ return false; });
 }
+// v69: um cupom de cada vez (dois envios ao mesmo tempo dão "GATT operation already in progress")
+var _btpFila=Promise.resolve();
 function btpWrite(bytes){
-  if(!BTP.char) return Promise.reject(new Error('sem impressora'));
-  var CH=100, i=0;
-  function step(){ if(i>=bytes.length) return Promise.resolve(); var slice=bytes.slice(i, i+CH); i+=CH; return BTP.char.writeValue(slice).then(function(){ return new Promise(function(r){ setTimeout(r,20); }); }).then(step); }
-  return step();
+  var job=_btpFila.then(function(){
+    if(!BTP.char) throw new Error('sem impressora');
+    var ch=BTP.char, CH=100, i=0;
+    function step(){ if(i>=bytes.length) return Promise.resolve(); var slice=bytes.slice(i, i+CH); i+=CH; return ch.writeValue(slice).then(function(){ return btpEspera_(20); }).then(step); }
+    return step();
+  });
+  _btpFila=job.catch(function(){});
+  return job;
 }
+function btpAvisoSemResposta_(){ toast('A impressora não respondeu. Desligue e ligue ela e tente de novo (Mais → Impressão).','err'); }
 /* monta os bytes ESC/POS do cupom (acentos removidos p/ nao sair embaralhado em impressora barata) */
 function foldAscii(s){ return String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^\x20-\x7E]/g,'?'); }
 function ln2(a,b){ a=foldAscii(String(a)); b=foldAscii(String(b)); var sp=32-a.length-b.length; if(sp<1){ a=a.slice(0,Math.max(0,31-b.length)); sp=Math.max(1,32-a.length-b.length); } var pad=''; while(pad.length<sp)pad+=' '; return a+pad+b; }
@@ -1522,7 +1572,7 @@ function compartilharCupomImagem(o,reimp){
 /* imprime: Bluetooth do Android manda direto; iPhone/celular compartilha a imagem 58mm pro app; computador usa a impressao do sistema */
 function imprimirCupom(o,reimp){
   if(btpConectado()){ return btpWrite(escposCupom(o,reimp)).then(function(){ toast('Cupom enviado a impressora','ok'); }, function(){ toast('Falha na impressora, abrindo impressao do sistema','info'); abrirCupom(o,reimp); }); }
-  if(btpSupported() && BTP.device){ return btpReconnect().then(function(ok){ if(ok){ return btpWrite(escposCupom(o,reimp)).then(function(){ toast('Cupom enviado a impressora','ok'); }); } if(isIOS()&&imprimirMPU(o,reimp)) return; if(isTouchShare()&&compartilharCupomImagem(o,reimp)) return; abrirCupom(o,reimp); }); }
+  if(btpSupported() && BTP.device){ return btpReconnect().then(function(ok){ if(ok){ return btpWrite(escposCupom(o,reimp)).then(function(){ toast('Cupom enviado a impressora','ok'); }, function(){ toast('Falha na impressora, abrindo impressao do sistema','info'); abrirCupom(o,reimp); }); } btpAvisoSemResposta_(); if(isIOS()&&imprimirMPU(o,reimp)) return; if(isTouchShare()&&compartilharCupomImagem(o,reimp)) return; abrirCupom(o,reimp); }); }
   if(isIOS() && imprimirMPU(o,reimp)) return;                      // iPhone: Mobile Print Util (grátis)
   if(isTouchShare() && compartilharCupomImagem(o,reimp)) return;   // outros celulares: compartilhar imagem
   abrirCupom(o,reimp);                                             // computador: impressão do sistema
@@ -1600,7 +1650,7 @@ function fechamentoRows(dia,periodo){
 function imprimirFechamento(dia,periodo){
   var rows=fechamentoRows(dia,periodo);
   if(btpConectado()){ return btpWrite(escposFromRows(rows)).then(function(){ toast('Fechamento enviado a impressora','ok'); }, function(){ abrirFechamento_(rows); }); }
-  if(btpSupported() && BTP.device){ return btpReconnect().then(function(ok){ if(ok){ return btpWrite(escposFromRows(rows)).then(function(){ toast('Fechamento enviado a impressora','ok'); }); } if(isIOS()&&mpuRows_(rows)) return; if(isTouchShare()&&shareRows_(rows,'fechamento')) return; abrirFechamento_(rows); }); }
+  if(btpSupported() && BTP.device){ return btpReconnect().then(function(ok){ if(ok){ return btpWrite(escposFromRows(rows)).then(function(){ toast('Fechamento enviado a impressora','ok'); }, function(){ abrirFechamento_(rows); }); } btpAvisoSemResposta_(); if(isIOS()&&mpuRows_(rows)) return; if(isTouchShare()&&shareRows_(rows,'fechamento')) return; abrirFechamento_(rows); }); }
   if(isIOS() && mpuRows_(rows)) return;
   if(isTouchShare() && shareRows_(rows,'fechamento')) return;
   abrirFechamento_(rows);
@@ -1747,8 +1797,19 @@ function admImpressao(){
     '<div class="card"><p class="muted" style="margin-top:0">Toque para imprimir um cupom de teste e conferir na impressora.</p>'+
     '<button class="btn btn-primary btn-block" data-action="adm-test-print">'+ic('printer')+' Imprimir cupom de teste</button></div>'+
     (androidBt
-      ? '<div class="card"><div class="dp-line"><span>Impressora Bluetooth</span><strong>'+(btpConectado()?'Conectada':'Desconectada')+'</strong></div>'+
-        '<button class="btn '+(btpConectado()?'btn-outline':'btn-primary')+' btn-block" data-action="'+(btpConectado()?'adm-bt-disconnect':'adm-bt-connect')+'">'+ic('printer')+(btpConectado()?' Desconectar impressora':' Conectar impressora Bluetooth')+'</button>'+
+      ? '<div class="card"><div class="dp-line"><span>Impressora Bluetooth</span><strong>'+(btpConectado()?'Conectada':(BTP.conectando?'Conectando…':'Desconectada'))+'</strong></div>'+
+        (btpConectado()&&BTP.device&&BTP.device.name ? '<p class="muted" style="margin:0 0 8px">'+esc(BTP.device.name)+'</p>' : '')+
+        (BTP.conectando
+          ? '<button class="btn btn-primary btn-block" disabled>'+ic('printer')+' Conectando… (tentativa '+(BTP.tentativa||1)+' de 3)</button>'
+          : '<button class="btn '+(btpConectado()?'btn-outline':'btn-primary')+' btn-block" data-action="'+(btpConectado()?'adm-bt-disconnect':'adm-bt-connect')+'">'+ic('printer')+(btpConectado()?' Desconectar impressora':' Conectar impressora Bluetooth')+'</button>')+
+        (BTP.erro && !btpConectado() && !BTP.conectando
+          ? '<div class="notice warn" style="margin-top:10px">'+ic('warn')+'<div><strong>Não conectou na impressora.</strong> Faça nesta ordem e tente de novo:<br>'+
+            '1. Desligue e ligue a impressora e veja se ela tem bateria e papel.<br>'+
+            '2. A impressora aceita <strong>um celular por vez</strong>. Se outro celular estiver com o painel aberto, toque em "Desconectar impressora" nele (desligar e ligar a impressora também solta).<br>'+
+            '3. Neste celular, desligue e ligue o Bluetooth.<br>'+
+            '4. Toque em "Conectar impressora Bluetooth" e escolha a <strong>KP-1025</strong>.'+
+            '<div class="muted" style="margin-top:6px;font-size:12px">Detalhe técnico: '+esc(BTP.erro)+'</div></div></div>'
+          : '')+
         '<p class="muted" style="margin-top:8px">No Android (Chrome): toque em Conectar, escolha a <strong>KP-1025</strong> e pronto. Depois, "Aceitar e imprimir" já sai na hora, sem app.</p></div>'
       : (isIOS()
         ? '<div class="notice info">'+ic('info')+'<div><strong>No iPhone:</strong> instale o app grátis <strong>Mobile Print Util</strong> e pareie a KP-1025 nele uma vez. Depois, ao tocar em "Aceitar e imprimir", o iPhone abre o app e o cupom sai em 58mm (2 a 3 toques). Deixe o app pareado no balcão.</div></div>'
@@ -2496,13 +2557,18 @@ function soltarWakeLock_(){ try{ if(_wakeLock){ _wakeLock.release(); _wakeLock=n
 /* ---- Reconexão automática da impressora quando o navegador já a autorizou antes (best-effort, sem janela) ---- */
 function btpAutoReconnect_(){
   try{
-    if(APP_MODE!=='admin' || !btpSupported() || btpConectado() || !navigator.bluetooth.getDevices) return;
+    if(APP_MODE!=='admin' || !btpSupported() || btpConectado() || BTP.conectando || BTP.auto || !navigator.bluetooth.getDevices) return;
+    BTP.auto=true;
     navigator.bluetooth.getDevices().then(function(devs){
       if(!devs || !devs.length) return;
-      var dev=devs[0]; BTP.device=dev;
-      try{ dev.addEventListener('gattserverdisconnected',function(){ BTP.char=null; render(); }); }catch(e){}
-      return dev.gatt.connect().then(function(srv){ return acharCharImpressora_(srv); }).then(function(ch){ if(ch){ BTP.char=ch; render(); } });
-    }).catch(function(){});
+      // v69: a impressora lembrada primeiro (antes pegava o 1º aparelho autorizado, que podia não ser ela)
+      var lem=btpLembrado_(), dev=null;
+      if(lem && lem.id) dev=devs.filter(function(d){ return d.id===lem.id; })[0];
+      if(!dev) dev=devs.filter(function(d){ return /kp|print|pos|58|mpt|thermal/i.test(d.name||''); })[0];
+      if(!dev) dev=devs[0];
+      BTP.device=dev; btpOuvirQueda_(dev);
+      return btpAbrir_(dev,2).then(function(ch){ BTP.char=ch; BTP.erro=''; btpGuardar_(dev); render(); });
+    }).catch(function(){}).then(function(){ BTP.auto=false; });
   }catch(e){}
 }
 function admOnReady_(){ if(APP_MODE!=='admin') return; pedirWakeLock_(); btpAutoReconnect_(); }
